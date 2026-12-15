@@ -1,0 +1,428 @@
+name: Build LLVM
+run-name: LLVM for qcc ${{ inputs.qcc-commit }}${{ inputs.publish && ' (release)' || '' }}
+
+# Builds LLVM as defined by third-party/llvm/ of the given qcc commit (base revision, patches, CMake presets) for every
+# platform and variant. On request it publishes the archives as a release. The tag is
+# qcc-llvm-<llvm-version>-g<base>-r<N>, the archives are <tag>-<os>-<arch>-<variant>.tar.xz. The release also has
+# <tag>.pin, which qcc keeps a copy of.
+on:
+  workflow_dispatch:
+    inputs:
+      qcc-commit:
+        description: Full SHA of the qcc commit to build from (a PR's commit works too)
+        required: true
+        type: string
+      # Off by default: a release is public and permanent, a forgotten flag only costs a (cached) rerun.
+      publish:
+        description: Publish a release (otherwise the archives stay workflow artifacts)
+        type: boolean
+        default: false
+
+# Prepare and Build run code from the given qcc commit, possibly from a PR. Only Publish gets write access.
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # One cache per platform and variant, all six have to fit into the 10 GB cache limit of the repo.
+  CCACHE_MAXSIZE: 1500M
+  # Compression is the default only since ccache 4.
+  CCACHE_COMPRESS: "1"
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    outputs:
+      base-rev: ${{ steps.values.outputs.base-rev }}
+      base-commit: ${{ steps.values.outputs.base-commit }}
+      llvm-version: ${{ steps.values.outputs.llvm-version }}
+      input-hash: ${{ steps.values.outputs.input-hash }}
+      tag: ${{ steps.values.outputs.tag }}
+    steps:
+      - name: Check the input
+        env:
+          QCC_COMMIT: ${{ inputs.qcc-commit }}
+        run: |
+          if [[ ! $QCC_COMMIT =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::qcc-commit must be a full commit SHA (40 lowercase hex digits), got '$QCC_COMMIT'"
+            exit 1
+          fi
+
+      - name: Check out qcc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: FullStaQD/qcc
+          ref: ${{ inputs.qcc-commit }}
+          persist-credentials: false
+
+      - name: Determine tag and input hash
+        id: values
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QCC_COMMIT: ${{ inputs.qcc-commit }}
+        run: |
+          base_rev=$(<third-party/llvm/base.rev)
+          if [[ ! $base_rev =~ ^[0-9A-Za-z._/-]+$ ]]; then
+            echo "::error::third-party/llvm/base.rev contains '$base_rev', expected a tag, branch or commit of LLVM"
+            exit 1
+          fi
+          base_commit=$(gh api -H 'Accept: application/vnd.github.sha' "repos/llvm/llvm-project/commits/$base_rev")
+          if [[ ! $base_commit =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not resolve $base_rev in llvm/llvm-project"
+            exit 1
+          fi
+
+          # LLVM's own version at that commit, e.g. 23.1.0, or 24.0.0git on main.
+          version_file=$(gh api -H 'Accept: application/vnd.github.raw' \
+            "repos/llvm/llvm-project/contents/cmake/Modules/LLVMVersion.cmake?ref=$base_commit")
+          get() { sed -n "s/^ *set(LLVM_VERSION_$1 *\([^)]*\))\$/\1/p" <<<"$version_file"; }
+          llvm_version="$(get MAJOR).$(get MINOR).$(get PATCH)$(get SUFFIX)"
+          if [[ ! $llvm_version =~ ^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.-]*$ ]]; then
+            echo "::error::Could not read the LLVM version from cmake/Modules/LLVMVersion.cmake, got '$llvm_version'"
+            exit 1
+          fi
+
+          input_hash=$(./utils/llvm-input-hash)
+          if [[ ! $input_hash =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::utils/llvm-input-hash printed '$input_hash', expected a SHA-256"
+            exit 1
+          fi
+
+          # The next free tag: -r<N> goes up with every build on the same base commit.
+          prefix="qcc-llvm-$llvm_version-g${base_commit::7}-r"
+          last=0
+          for ref in $(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$prefix" --jq '.[].ref'); do
+            n=${ref#"refs/tags/$prefix"}
+            if [[ $n =~ ^[0-9]+$ ]] && ((10#$n > last)); then
+              last=$((10#$n))
+            fi
+          done
+          tag="$prefix$((last + 1))"
+
+          {
+            echo "base-rev=$base_rev"
+            echo "base-commit=$base_commit"
+            echo "llvm-version=$llvm_version"
+            echo "input-hash=$input_hash"
+            echo "tag=$tag"
+          } >>"$GITHUB_OUTPUT"
+          {
+            echo "| | |"
+            echo "|---|---|"
+            echo "| qcc commit | \`$QCC_COMMIT\` |"
+            echo "| base.rev | \`$base_rev\` |"
+            echo "| Base commit | \`$base_commit\` |"
+            echo "| LLVM version | \`$llvm_version\` |"
+            echo "| Input hash | \`$input_hash\` |"
+            echo "| Tag | \`$tag\` |"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build ${{ matrix.platform }} ${{ matrix.variant }}
+    needs: prepare
+    strategy:
+      # The other builds still fill their ccache when one fails.
+      fail-fast: false
+      matrix:
+        platform: [linux-x86_64, linux-aarch64, macos-arm64]
+        variant: [assertions, release]
+        # On Linux in a manylinux container: qcc's release binaries promise glibc 2.28 and link LLVM statically. The
+        # job limits keep GCC and GNU ld within the runner's 16 GB of memory (GCC needs up to 4.3 GB for some MLIR
+        # files). macOS runners have 3 cores and 7 GB.
+        include:
+          - platform: linux-x86_64
+            runs-on: ubuntu-26.04
+            container: quay.io/pypa/manylinux_2_28_x86_64:2026.11.07-1
+            cc: gcc
+            cxx: g++
+            compile-jobs: 3
+            link-jobs: 2
+          - platform: linux-aarch64
+            runs-on: ubuntu-26.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64:2026.11.07-1
+            cc: gcc
+            cxx: g++
+            compile-jobs: 3
+            link-jobs: 2
+          - platform: macos-arm64
+            runs-on: macos-26
+            cc: clang
+            cxx: clang++
+            compile-jobs: 3
+            link-jobs: 1
+    runs-on: ${{ matrix.runs-on }}
+    # No container on macOS: an empty image runs the job directly on the runner.
+    container: ${{ matrix.container }}
+    timeout-minutes: 360 # GitHub's limit
+    env:
+      # Name of the archive and of its top-level directory.
+      ARCHIVE: ${{ needs.prepare.outputs.tag }}-${{ matrix.platform }}-${{ matrix.variant }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      INPUT_HASH: ${{ needs.prepare.outputs.input-hash }}
+      BASE_REV: ${{ needs.prepare.outputs.base-rev }}
+      BASE_COMMIT: ${{ needs.prepare.outputs.base-commit }}
+      QCC_COMMIT: ${{ inputs.qcc-commit }}
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - name: Check out qcc
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: FullStaQD/qcc
+          ref: ${{ inputs.qcc-commit }}
+          persist-credentials: false
+
+      # The container runs as root, the workspace belongs to the runner's user. Git refuses to work in it otherwise,
+      # which breaks provision-llvm.
+      - name: Trust the workspace
+        if: runner.os == 'Linux'
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # Absolute paths for the actions below, from the shell: in the container, expressions like runner.temp give the
+      # path on the host.
+      - name: Set paths
+        run: |
+          {
+            echo "LLVM_DIR=$RUNNER_TEMP/llvm-project"
+            echo "CCACHE_DIR=$RUNNER_TEMP/ccache"
+            echo "DIST_DIR=$RUNNER_TEMP/dist"
+          } >>"$GITHUB_ENV"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          # Nothing worth caching for two small tools.
+          enable-cache: false
+
+      # Pinned and the same on all platforms: the preinstalled versions differ per runner, and --presets-file needs
+      # CMake 4.4.
+      - name: Install CMake and Ninja
+        run: |
+          uv tool install cmake==4.4.5
+          uv tool install ninja==1.13.2
+          uv tool dir --bin >>"$GITHUB_PATH"
+
+      # From EPEL, which the manylinux image enables.
+      - name: Install ccache
+        if: runner.os == 'Linux'
+        run: dnf install -y ccache
+
+      # xz for packing, as on Linux.
+      - name: Install ccache and xz
+        if: runner.os == 'macOS'
+        run: brew install ccache xz
+
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          # The run attempt too: a retry saves its own progress.
+          key: ccache-${{ matrix.platform }}-${{ matrix.variant }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ matrix.platform }}-${{ matrix.variant }}-
+
+      # The script applies the QISA patches with `git am`, which needs a committer identity.
+      - name: Provision patched LLVM sources
+        env:
+          GIT_COMMITTER_NAME: llvm-build ci
+          GIT_COMMITTER_EMAIL: llvm-build@example.com
+        run: ./utils/provision-llvm "$LLVM_DIR"
+
+      # LLVM_FORCE_VC_*: the installed VCSRevision.h names the upstream base instead of the local `git am` commit.
+      - name: Configure LLVM
+        env:
+          COMPILE_JOBS: ${{ matrix.compile-jobs }}
+          LINK_JOBS: ${{ matrix.link-jobs }}
+        run: |
+          cmake --version | head -n 1
+          echo "ninja $(ninja --version)"
+          ccache --version | head -n 1
+          "$CXX" --version | head -n 1
+          cd "$LLVM_DIR"
+          cmake \
+            --presets-file "$GITHUB_WORKSPACE/third-party/llvm/llvm-cmake-presets.json" \
+            --preset "qcc-llvm-${{ matrix.variant }}" \
+            -S llvm \
+            -B build \
+            -DCMAKE_INSTALL_PREFIX="$DIST_DIR/$ARCHIVE" \
+            -DLLVM_PARALLEL_COMPILE_JOBS="$COMPILE_JOBS" \
+            -DLLVM_PARALLEL_LINK_JOBS="$LINK_JOBS" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DLLVM_FORCE_VC_REVISION="$BASE_COMMIT" \
+            -DLLVM_FORCE_VC_REPOSITORY=https://github.com/llvm/llvm-project
+
+      # Below the job limit, so that the ccache is still saved after a timeout.
+      - name: Build and install LLVM
+        id: build
+        timeout-minutes: 320
+        run: |
+          ccache -z
+          cmake --build "$LLVM_DIR/build" --target install
+
+      # Also after a failed or timed out build, so that a retry picks up from there.
+      - name: Show ccache statistics and free disk space
+        if: always() && steps.build.outcome != 'skipped'
+        run: |
+          ccache -s
+          df -h "$RUNNER_TEMP"
+
+      - name: Save ccache
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Write build info
+        env:
+          CONTAINER: ${{ matrix.container }}
+          RUNS_ON: ${{ matrix.runs-on }}
+        run: |
+          info="$DIST_DIR/$ARCHIVE/qcc-llvm-build-info.txt"
+          {
+            echo "tag: $TAG"
+            echo "input-hash: $INPUT_HASH"
+            echo "base-commit: $BASE_COMMIT"
+            echo "base-rev: $BASE_REV"
+            echo "platform: ${{ matrix.platform }}"
+            echo "variant: ${{ matrix.variant }}"
+            echo "compiler: $("$CXX" --version | head -n 1)"
+            if [[ -n $CONTAINER ]]; then
+              echo "runner: $RUNS_ON"
+              echo "container: $CONTAINER"
+            else
+              echo "runner: $RUNS_ON, image ${ImageVersion:-unknown}"
+            fi
+            echo "qcc-commit: $QCC_COMMIT"
+            echo "workflow-run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } >"$info"
+          cat "$info"
+
+      - name: Pack
+        run: |
+          cd "$DIST_DIR"
+          tar -cf - "$ARCHIVE" | xz -T0 >"$ARCHIVE.tar.xz"
+          ls -l "$ARCHIVE.tar.xz"
+
+      # Not zipped: the artifact is the file itself.
+      - name: Upload archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ env.DIST_DIR }}/${{ env.ARCHIVE }}.tar.xz
+          archive: false
+          if-no-files-found: error
+
+  # The only job with write access. The environment only admits runs on main, so only the reviewed workflow publishes.
+  publish:
+    name: Publish
+    if: inputs.publish
+    needs: [prepare, build]
+    # Not ubuntu-slim: its 15 minute limit is tight for moving six archives.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: release
+    # Runs on the same base commit that overlap get the same tag. Publish runs one at a time, so the later one
+    # fails at the check below instead of racing the first.
+    concurrency:
+      group: ${{ github.workflow }}-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write # Needed to create the release
+      id-token: write # Needed to sign the attestations
+      attestations: write # Needed to store the attestations
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      INPUT_HASH: ${{ needs.prepare.outputs.input-hash }}
+      QCC_COMMIT: ${{ inputs.qcc-commit }}
+    steps:
+      # Drafts count too: they don't have a tag yet, but `gh release edit` below would not know which one to publish.
+      - name: Check that the tag is still free
+        run: |
+          release=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .html_url")
+          if [[ -n $release ]]; then
+            echo "::error::There is a release for $TAG already: $release." \
+              "Delete it if it is a leftover draft, otherwise run the workflow again."
+            exit 1
+          fi
+          tag=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
+          if [[ -n $tag ]]; then
+            echo "::error::Tag $TAG exists already, run the workflow again."
+            exit 1
+          fi
+
+      - name: Download archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ needs.prepare.outputs.tag }}-*
+          path: dist
+          merge-multiple: true
+
+      # qcc keeps a copy of the pin to record which release it uses. The pin holds the archives' checksums and is listed
+      # in SHA256SUMS itself.
+      - name: Write pin and SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.xz >SHA256SUMS
+          {
+            echo "# Pin of the prebuilt LLVM this qcc commit uses, the release"
+            echo "# $GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG"
+            echo "# Don't edit it by hand, see \"Updating LLVM\" in third-party/llvm/README.md. qcc's install script"
+            echo "# refuses to run if INPUT_HASH no longer matches third-party/llvm/ (stale pin)."
+            echo "TAG=$TAG"
+            echo "INPUT_HASH=$INPUT_HASH"
+            while read -r sum file; do
+              name=${file#"$TAG-"}
+              name=${name%.tar.xz}
+              echo "SHA256_${name//-/_}=$sum"
+            done <SHA256SUMS
+          } >"$TAG.pin"
+          sha256sum -- "$TAG.pin" >>SHA256SUMS
+          cat "$TAG.pin" SHA256SUMS
+
+      # Users check a file with `gh attestation verify <file> --repo FullStaQD/llvm-build`.
+      - name: Attest archives and pin
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Write release notes
+        env:
+          LLVM_VERSION: ${{ needs.prepare.outputs.llvm-version }}
+          BASE_REV: ${{ needs.prepare.outputs.base-rev }}
+          BASE_COMMIT: ${{ needs.prepare.outputs.base-commit }}
+        run: |
+          llvm_commits="$GITHUB_SERVER_URL/llvm/llvm-project/commit"
+          run_url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
+          {
+            echo "LLVM $LLVM_VERSION with qcc's patches."
+            echo
+            echo "- LLVM base: \`$BASE_REV\`, [${BASE_COMMIT::7}]($llvm_commits/$BASE_COMMIT)"
+            echo "- qcc commit: [${QCC_COMMIT::7}]($GITHUB_SERVER_URL/FullStaQD/qcc/commit/$QCC_COMMIT)"
+            echo "- Built by: [workflow run #$GITHUB_RUN_NUMBER]($run_url)"
+            echo
+            echo "qcc pins this release with \`$TAG.pin\`, see \"Updating LLVM\" in qcc's" \
+              "\`third-party/llvm/README.md\`. Each archive contains its build info in \`qcc-llvm-build-info.txt\`." \
+              "To check a file: \`gh attestation verify <file> --repo $GH_REPO\`."
+          } >release-notes.md
+          cat release-notes.md
+
+      # A draft first, so that the release (immutable once published) only goes public with all files.
+      - name: Create release
+        run: |
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md \
+            dist/*.tar.xz "dist/$TAG.pin" dist/SHA256SUMS
+          gh release edit "$TAG" --draft=false
+
+      - name: Write job summary
+        run: |
+          echo "Released [$TAG]($GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG). The pin for qcc is the asset" \
+            "\`$TAG.pin\`, see \"Updating LLVM\" in qcc's \`third-party/llvm/README.md\`." >>"$GITHUB_STEP_SUMMARY"
