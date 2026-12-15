@@ -53,7 +53,7 @@ The variants `assertions` (for qcc development and CI) and `release` (for qcc re
 
 An archive contains one top-level directory named like the archive: the LLVM install plus `qcc-llvm-build-info.txt`,
 which records the tag, the input hash, the base commit, the platform, the variant, the compiler, the runner, the qcc
-commit and the workflow run. The release notes repeat the build infos of all archives.
+commit and the workflow run.
 
 Besides the archives, each release has:
 

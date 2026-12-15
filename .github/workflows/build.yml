@@ -279,7 +279,6 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ${{ steps.ccache.outputs.cache-primary-key }}
 
-      # Into the archive, and as a separate artifact for the release notes.
       - name: Write build info
         env:
           CONTAINER: ${{ matrix.container }}
@@ -303,7 +302,6 @@ jobs:
             echo "qcc-commit: $QCC_COMMIT"
             echo "workflow-run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } >"$info"
-          cp "$info" "$DIST_DIR/$ARCHIVE.build-info.txt"
           cat "$info"
 
       - name: Pack
@@ -317,13 +315,6 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: ${{ env.DIST_DIR }}/${{ env.ARCHIVE }}.tar.xz
-          archive: false
-          if-no-files-found: error
-
-      - name: Upload build info
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ env.DIST_DIR }}/${{ env.ARCHIVE }}.build-info.txt
           archive: false
           if-no-files-found: error
 
@@ -368,7 +359,7 @@ jobs:
             exit 1
           fi
 
-      - name: Download archives and build infos
+      - name: Download archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ${{ needs.prepare.outputs.tag }}-*
@@ -406,12 +397,15 @@ jobs:
       - name: Write release notes
         env:
           LLVM_VERSION: ${{ needs.prepare.outputs.llvm-version }}
+          BASE_REV: ${{ needs.prepare.outputs.base-rev }}
+          BASE_COMMIT: ${{ needs.prepare.outputs.base-commit }}
         run: |
           {
-            echo "LLVM $LLVM_VERSION with qcc's patches, built from FullStaQD/qcc@$QCC_COMMIT by" \
-              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo "LLVM $LLVM_VERSION (\`$BASE_REV\`, llvm/llvm-project@$BASE_COMMIT) with qcc's patches, built from" \
+              "FullStaQD/qcc@$QCC_COMMIT by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
             echo
-            echo "Check a file with \`gh attestation verify <file> --repo $GH_REPO\`."
+            echo "Each archive contains its build info in \`qcc-llvm-build-info.txt\`. Check a file with" \
+              "\`gh attestation verify <file> --repo $GH_REPO\`."
             echo
             echo "## Pin"
             echo
@@ -420,14 +414,6 @@ jobs:
             echo '```bash'
             cat "dist/$TAG.pin"
             echo '```'
-            for info in dist/*.build-info.txt; do
-              echo
-              echo "## $(basename "$info" .build-info.txt)"
-              echo
-              echo '```'
-              cat "$info"
-              echo '```'
-            done
           } >release-notes.md
           cat release-notes.md
 
