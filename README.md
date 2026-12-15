@@ -13,23 +13,23 @@ and for how qcc uses the archives.
 You need write access to this repo. Either use "Run workflow" under "Build LLVM" in the Actions tab, or:
 
 ```shell
-gh workflow run build.yml -R FullStaQD/llvm-build -f qcc-commit=<full SHA>
+gh workflow run build.yml -R FullStaQD/llvm-build -f qcc-commit=<full SHA> -f publish=true
 ```
 
 - `qcc-commit`: the full SHA of the qcc commit to build from. A PR's commit works too, so a PR that changes the LLVM
   inputs gets its LLVM before it merges.
-- `publish`: on by default, a successful run ends with a published release. With `-f publish=false` the archives stay
-  workflow artifacts of the run.
+- `publish`: off by default, so the archives stay workflow artifacts of the run. With `-f publish=true`, a successful
+  run ends with a published release. Releases are public and permanent, so only publish what you mean to.
 
 A run takes several hours. Its result for qcc is the pin of the new release, see [Releases](#releases).
 
 ## Changing the workflow
 
 Changes go through reviewed PRs to `main`. Only runs on `main` can publish: the Publish job runs in the environment
-`release`, which admits `main` only. To try a change before it merges, run it on its branch without publishing:
+`release`, which admits `main` only. To try a change before it merges, run it on its branch:
 
 ```shell
-gh workflow run build.yml -R FullStaQD/llvm-build --ref <branch> -f qcc-commit=<full SHA> -f publish=false
+gh workflow run build.yml -R FullStaQD/llvm-build --ref <branch> -f qcc-commit=<full SHA>
 ```
 
 ## Releases

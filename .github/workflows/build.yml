@@ -1,9 +1,10 @@
 name: Build LLVM
-run-name: LLVM for qcc ${{ inputs.qcc-commit }}${{ !inputs.publish && ' (no release)' || '' }}
+run-name: LLVM for qcc ${{ inputs.qcc-commit }}${{ inputs.publish && ' (release)' || '' }}
 
 # Builds LLVM as defined by third-party/llvm/ of the given qcc commit (base revision, patches, CMake presets) for every
-# platform and variant, and publishes the archives as a release. The tag is qcc-llvm-<llvm-version>-g<base>-r<N>, the
-# archives are <tag>-<os>-<arch>-<variant>.tar.xz. The release also has <tag>.pin, which qcc keeps a copy of.
+# platform and variant. On request it publishes the archives as a release. The tag is
+# qcc-llvm-<llvm-version>-g<base>-r<N>, the archives are <tag>-<os>-<arch>-<variant>.tar.xz. The release also has
+# <tag>.pin, which qcc keeps a copy of.
 on:
   workflow_dispatch:
     inputs:
@@ -11,10 +12,11 @@ on:
         description: Full SHA of the qcc commit to build from (a PR's commit works too)
         required: true
         type: string
+      # Off by default: a release is public and permanent, a forgotten flag only costs a (cached) rerun.
       publish:
         description: Publish a release (otherwise the archives stay workflow artifacts)
         type: boolean
-        default: true
+        default: false
 
 # Prepare and Build run code from the given qcc commit, possibly from a PR. Only Publish gets write access.
 permissions:
