@@ -3,7 +3,7 @@ run-name: LLVM for qcc ${{ inputs.qcc-commit }}${{ !inputs.publish && ' (no rele
 
 # Builds LLVM as defined by third-party/llvm/ of the given qcc commit (base revision, patches, CMake presets) for every
 # platform and variant, and publishes the archives as a release. The tag is qcc-llvm-<llvm-version>-g<base>-r<N>, the
-# archives are <tag>-<os>-<arch>-<variant>.tar.xz.
+# archives are <tag>-<os>-<arch>-<variant>.tar.xz. The release also has <tag>.pin, which qcc keeps a copy of.
 on:
   workflow_dispatch:
     inputs:
@@ -36,12 +36,11 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 10
     outputs:
-      qcc-commit: ${{ steps.prepare.outputs.qcc-commit }}
-      base-rev: ${{ steps.prepare.outputs.base-rev }}
-      base-commit: ${{ steps.prepare.outputs.base-commit }}
-      llvm-version: ${{ steps.prepare.outputs.llvm-version }}
-      input-hash: ${{ steps.prepare.outputs.input-hash }}
-      tag: ${{ steps.prepare.outputs.tag }}
+      base-rev: ${{ steps.values.outputs.base-rev }}
+      base-commit: ${{ steps.values.outputs.base-commit }}
+      llvm-version: ${{ steps.values.outputs.llvm-version }}
+      input-hash: ${{ steps.values.outputs.input-hash }}
+      tag: ${{ steps.values.outputs.tag }}
     steps:
       - name: Check the input
         env:
@@ -60,7 +59,7 @@ jobs:
           persist-credentials: false
 
       - name: Determine tag and input hash
-        id: prepare
+        id: values
         env:
           GH_TOKEN: ${{ github.token }}
           QCC_COMMIT: ${{ inputs.qcc-commit }}
@@ -104,7 +103,6 @@ jobs:
           tag="$prefix$((last + 1))"
 
           {
-            echo "qcc-commit=$QCC_COMMIT"
             echo "base-rev=$base_rev"
             echo "base-commit=$base_commit"
             echo "llvm-version=$llvm_version"
@@ -166,7 +164,7 @@ jobs:
       INPUT_HASH: ${{ needs.prepare.outputs.input-hash }}
       BASE_REV: ${{ needs.prepare.outputs.base-rev }}
       BASE_COMMIT: ${{ needs.prepare.outputs.base-commit }}
-      QCC_COMMIT: ${{ needs.prepare.outputs.qcc-commit }}
+      QCC_COMMIT: ${{ inputs.qcc-commit }}
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
     steps:
@@ -174,7 +172,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: FullStaQD/qcc
-          ref: ${{ needs.prepare.outputs.qcc-commit }}
+          ref: ${{ inputs.qcc-commit }}
           persist-credentials: false
 
       # The container runs as root, the workspace belongs to the runner's user. Git refuses to work in it otherwise,
@@ -231,14 +229,7 @@ jobs:
         env:
           GIT_COMMITTER_NAME: llvm-build ci
           GIT_COMMITTER_EMAIL: llvm-build@example.com
-        run: |
-          ./utils/provision-llvm "$LLVM_DIR"
-          # base.rev could name a branch that moved since Prepare resolved it.
-          actual=$(git -C "$LLVM_DIR" rev-parse "$BASE_REV^{commit}")
-          if [[ $actual != "$BASE_COMMIT" ]]; then
-            echo "::error::$BASE_REV is $actual now, Prepare resolved it to $BASE_COMMIT"
-            exit 1
-          fi
+        run: ./utils/provision-llvm "$LLVM_DIR"
 
       # LLVM_FORCE_VC_*: the installed VCSRevision.h names the upstream base instead of the local `git am` commit.
       - name: Configure LLVM
@@ -343,7 +334,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     environment: release
-    # Two runs on the same base commit get the same tag. One at a time, so that the second one stops at the check below.
+    # Runs on the same base commit that overlap get the same tag. Publish runs one at a time, so the later one
+    # fails at the check below instead of racing the first.
     concurrency:
       group: ${{ github.workflow }}-publish
       cancel-in-progress: false
@@ -356,7 +348,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ needs.prepare.outputs.tag }}
       INPUT_HASH: ${{ needs.prepare.outputs.input-hash }}
-      QCC_COMMIT: ${{ needs.prepare.outputs.qcc-commit }}
+      QCC_COMMIT: ${{ inputs.qcc-commit }}
     steps:
       # Drafts count too: they don't have a tag yet, but `gh release edit` below would not know which one to publish.
       - name: Check that the tag is still free
@@ -381,15 +373,33 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Write SHA256SUMS
+      # qcc keeps a copy of the pin to record which release it uses. The pin holds the archives' checksums and is listed
+      # in SHA256SUMS itself.
+      - name: Write pin and SHA256SUMS
         working-directory: dist
-        run: sha256sum -- *.tar.xz | tee SHA256SUMS
+        run: |
+          sha256sum -- *.tar.xz >SHA256SUMS
+          {
+            echo "# Pin of the prebuilt LLVM this qcc commit uses, the release"
+            echo "# $GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG"
+            echo "# Don't edit it by hand, see \"Updating LLVM\" in third-party/llvm/README.md. qcc's install script"
+            echo "# refuses to run if INPUT_HASH no longer matches third-party/llvm/ (stale pin)."
+            echo "TAG=$TAG"
+            echo "INPUT_HASH=$INPUT_HASH"
+            while read -r sum file; do
+              name=${file#"$TAG-"}
+              name=${name%.tar.xz}
+              echo "SHA256_${name//-/_}=$sum"
+            done <SHA256SUMS
+          } >"$TAG.pin"
+          sha256sum -- "$TAG.pin" >>SHA256SUMS
+          cat "$TAG.pin" SHA256SUMS
 
-      # Users check them with `gh attestation verify <archive> --repo FullStaQD/llvm-build`.
-      - name: Attest archives
+      # Users check a file with `gh attestation verify <file> --repo FullStaQD/llvm-build`.
+      - name: Attest archives and pin
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*.tar.xz
+          subject-checksums: dist/SHA256SUMS
 
       - name: Write release notes
         env:
@@ -399,7 +409,15 @@ jobs:
             echo "LLVM $LLVM_VERSION with qcc's patches, built from FullStaQD/qcc@$QCC_COMMIT by" \
               "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
             echo
-            echo "Check an archive with \`gh attestation verify <archive> --repo $GH_REPO\`."
+            echo "Check a file with \`gh attestation verify <file> --repo $GH_REPO\`."
+            echo
+            echo "## Pin"
+            echo
+            echo "qcc pins this release with the asset \`$TAG.pin\`:"
+            echo
+            echo '```bash'
+            cat "dist/$TAG.pin"
+            echo '```'
             for info in dist/*.build-info.txt; do
               echo
               echo "## $(basename "$info" .build-info.txt)"
@@ -415,27 +433,17 @@ jobs:
       - name: Create release
         run: |
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md \
-            dist/*.tar.xz dist/SHA256SUMS
+            dist/*.tar.xz "dist/$TAG.pin" dist/SHA256SUMS
           gh release edit "$TAG" --draft=false
 
-      - name: Write pin
+      - name: Write job summary
         run: |
           {
             echo "Release: $GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG"
             echo
-            echo "Pin for qcc's install script, replace the whole block there:"
+            echo "Pin for qcc, the asset \`$TAG.pin\`:"
             echo
             echo '```bash'
-            echo "# Pin of the prebuilt LLVM this qcc commit uses. Don't edit it by hand: run the llvm-build workflow"
-            echo "# ($GITHUB_SERVER_URL/$GH_REPO) on any qcc commit with the new LLVM inputs and replace the"
-            echo "# whole block with the one shown in the summary of its Publish job. The script refuses to run if"
-            echo "# INPUT_HASH no longer matches third-party/llvm/ (stale pin)."
-            echo "TAG=$TAG"
-            echo "INPUT_HASH=$INPUT_HASH"
-            while read -r sum file; do
-              name=${file#"$TAG-"}
-              name=${name%.tar.xz}
-              echo "SHA256_${name//-/_}=$sum"
-            done <dist/SHA256SUMS
+            cat "dist/$TAG.pin"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"

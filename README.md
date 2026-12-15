@@ -22,7 +22,7 @@ gh workflow run build.yml -R FullStaQD/llvm-build -f qcc-commit=<full SHA>
 - `publish`: on by default, a successful run ends with a published release. With `-f publish=false` the archives stay
   workflow artifacts of the run.
 
-A run takes several hours. The summary of its Publish job shows the pin for qcc, ready to paste.
+A run takes several hours. Its result for qcc is the pin of the new release, see [Releases](#releases).
 
 ## Releases
 
@@ -45,13 +45,19 @@ The variants `assertions` (for qcc development and CI) and `release` (for qcc re
 
 An archive contains one top-level directory named like the archive: the LLVM install plus `qcc-llvm-build-info.txt`,
 which records the tag, the input hash, the base commit, the platform, the variant, the compiler, the runner, the qcc
-commit and the workflow run. The release notes repeat the build infos of all archives, and `SHA256SUMS` lists their
-checksums.
+commit and the workflow run. The release notes repeat the build infos of all archives.
 
-Releases are immutable. To check that an archive comes from this repo's workflow:
+Besides the archives, each release has:
+
+- `<tag>.pin`: the pin for qcc, with the tag, the input hash and the checksums of the archives. qcc keeps a copy of it
+  to record which release it uses, see "Updating LLVM" in qcc's `third-party/llvm/README.md`. The release notes show it
+  too.
+- `SHA256SUMS`: the checksums of the archives and of the pin.
+
+Releases are immutable. To check that an archive or the pin comes from this repo's workflow:
 
 ```shell
-gh attestation verify <archive> --repo FullStaQD/llvm-build
+gh attestation verify <file> --repo FullStaQD/llvm-build
 ```
 
 ## Changing the workflow
