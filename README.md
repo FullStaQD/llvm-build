@@ -10,8 +10,7 @@ and for how qcc uses the archives.
 
 ## Running the workflow
 
-Only maintainers can run it, since it needs write access to this repo. Either use "Run workflow" under "Build LLVM" in
-the Actions tab, or:
+You need write access to this repo. Either use "Run workflow" under "Build LLVM" in the Actions tab, or:
 
 ```shell
 gh workflow run build.yml -R FullStaQD/llvm-build -f qcc-commit=<full SHA>
@@ -23,6 +22,15 @@ gh workflow run build.yml -R FullStaQD/llvm-build -f qcc-commit=<full SHA>
   workflow artifacts of the run.
 
 A run takes several hours. Its result for qcc is the pin of the new release, see [Releases](#releases).
+
+## Changing the workflow
+
+Changes go through reviewed PRs to `main`. Only runs on `main` can publish: the Publish job runs in the environment
+`release`, which admits `main` only. To try a change before it merges, run it on its branch without publishing:
+
+```shell
+gh workflow run build.yml -R FullStaQD/llvm-build --ref <branch> -f qcc-commit=<full SHA> -f publish=false
+```
 
 ## Releases
 
@@ -58,13 +66,4 @@ Releases are immutable. To check that an archive or the pin comes from this repo
 
 ```shell
 gh attestation verify <file> --repo FullStaQD/llvm-build
-```
-
-## Changing the workflow
-
-Changes go through reviewed PRs to `main`. Only runs on `main` can publish: the Publish job runs in the environment
-`release`, which admits `main` only. To try a change before it merges, run it on its branch without publishing:
-
-```shell
-gh workflow run build.yml -R FullStaQD/llvm-build --ref <branch> -f qcc-commit=<full SHA> -f publish=false
 ```
