@@ -52,13 +52,12 @@ The variants `assertions` (for qcc development and CI) and `release` (for qcc re
 `LLVM_ENABLE_ASSERTIONS`.
 
 An archive contains one top-level directory named like the archive: the LLVM install plus `qcc-llvm-build-info.txt`,
-which records the tag, the input hash, the base commit, the platform, the variant, the compiler, the runner, the qcc
-commit and the workflow run.
+which records what the archive was built from and how (sources, platform and variant, toolchain, workflow run).
 
 Besides the archives, each release has:
 
-- `<tag>.pin`: the pin for qcc, with the tag, the input hash and the checksums of the archives. qcc keeps a copy of it
-  to record which release it uses, see "Updating LLVM" in qcc's `third-party/llvm/README.md`.
+- `<tag>.pin`: the pin for qcc (tag, input hash, checksums of the archives). qcc keeps a copy of it to record which
+  release it uses, see "Updating LLVM" in qcc's `third-party/llvm/README.md`.
 - `SHA256SUMS`: the checksums of the archives and of the pin.
 
 Releases are immutable. To check that an archive or the pin comes from this repo's workflow:
