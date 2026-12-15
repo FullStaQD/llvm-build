@@ -400,20 +400,18 @@ jobs:
           BASE_REV: ${{ needs.prepare.outputs.base-rev }}
           BASE_COMMIT: ${{ needs.prepare.outputs.base-commit }}
         run: |
+          llvm_commits="$GITHUB_SERVER_URL/llvm/llvm-project/commit"
+          run_url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
           {
-            echo "LLVM $LLVM_VERSION (\`$BASE_REV\`, llvm/llvm-project@$BASE_COMMIT) with qcc's patches, built from" \
-              "FullStaQD/qcc@$QCC_COMMIT by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo "LLVM $LLVM_VERSION with qcc's patches."
             echo
-            echo "Each archive contains its build info in \`qcc-llvm-build-info.txt\`. Check a file with" \
-              "\`gh attestation verify <file> --repo $GH_REPO\`."
+            echo "- LLVM base: \`$BASE_REV\`, [${BASE_COMMIT::7}]($llvm_commits/$BASE_COMMIT)"
+            echo "- qcc commit: [${QCC_COMMIT::7}]($GITHUB_SERVER_URL/FullStaQD/qcc/commit/$QCC_COMMIT)"
+            echo "- Built by: [workflow run #$GITHUB_RUN_NUMBER]($run_url)"
             echo
-            echo "## Pin"
-            echo
-            echo "qcc pins this release with the asset \`$TAG.pin\`:"
-            echo
-            echo '```bash'
-            cat "dist/$TAG.pin"
-            echo '```'
+            echo "qcc pins this release with \`$TAG.pin\`, see \"Updating LLVM\" in qcc's" \
+              "\`third-party/llvm/README.md\`. Each archive contains its build info in \`qcc-llvm-build-info.txt\`." \
+              "To check a file: \`gh attestation verify <file> --repo $GH_REPO\`."
           } >release-notes.md
           cat release-notes.md
 
@@ -426,12 +424,5 @@ jobs:
 
       - name: Write job summary
         run: |
-          {
-            echo "Release: $GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG"
-            echo
-            echo "Pin for qcc, the asset \`$TAG.pin\`:"
-            echo
-            echo '```bash'
-            cat "dist/$TAG.pin"
-            echo '```'
-          } >>"$GITHUB_STEP_SUMMARY"
+          echo "Released [$TAG]($GITHUB_SERVER_URL/$GH_REPO/releases/tag/$TAG). The pin for qcc is the asset" \
+            "\`$TAG.pin\`, see \"Updating LLVM\" in qcc's \`third-party/llvm/README.md\`." >>"$GITHUB_STEP_SUMMARY"

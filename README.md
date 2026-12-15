@@ -58,8 +58,7 @@ commit and the workflow run.
 Besides the archives, each release has:
 
 - `<tag>.pin`: the pin for qcc, with the tag, the input hash and the checksums of the archives. qcc keeps a copy of it
-  to record which release it uses, see "Updating LLVM" in qcc's `third-party/llvm/README.md`. The release notes show it
-  too.
+  to record which release it uses, see "Updating LLVM" in qcc's `third-party/llvm/README.md`.
 - `SHA256SUMS`: the checksums of the archives and of the pin.
 
 Releases are immutable. To check that an archive or the pin comes from this repo's workflow:
