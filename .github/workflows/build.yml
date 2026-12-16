@@ -31,6 +31,9 @@ env:
   CCACHE_MAXSIZE: 1500M
   # Compression is the default only since ccache 4.
   CCACHE_COMPRESS: "1"
+  # LLVM uses precompiled headers with Clang (macOS), and ccache only caches those compilations with this setting.
+  # LLVM's own LLVM_CCACHE_BUILD sets the same.
+  CCACHE_SLOPPINESS: pch_defines,time_macros
 
 jobs:
   prepare:
